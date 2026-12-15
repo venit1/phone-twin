@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Physical Asset Simulator</title>
+  <!-- FIX 1: full URL of the MQTT.js browser bundle (the original pointed only to https://unpkg.com) -->
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    body { font-family: sans-serif; text-align: center; padding: 30px; background: #111; color: #fff; transition: 0.3s; }
+    button { padding: 15px 25px; font-size: 18px; border-radius: 8px; border: none; background: #00d2ff; color: #000; font-weight: bold; cursor: pointer; }
+    .alert { background: #b30000 !important; }
+    #status { margin-top: 20px; font-size: 20px; }
+    #values { margin-top: 12px; font-size: 16px; color: #aaa; }
+  </style>
+</head>
+<body>
+  <h2>Industrial Motor #01 (Phone)</h2>
+  <button id="startBtn" onclick="startTwin()">Start Streaming</button>
+  <div id="status">Status: Connecting to broker…</div>
+  <div id="values"></div>
+
+  <script>
+    // FIX 2: use a unique topic name - the public broker is shared by everyone.
+    // Change "mepco-demo-01" here AND in the Unity script so both match.
+    const TOPIC_ID  = 'mepco-demo-01';
+    const teleTopic = 'twin/demo/' + TOPIC_ID + '/telemetry';
+    const cmdTopic  = 'twin/demo/' + TOPIC_ID + '/command';
+
+    const client = mqtt.connect('wss://broker.emqx.io:8084/mqtt');
+    const statusEl = document.getElementById('status');
+
+    client.on('connect', () => {
+      statusEl.innerText = 'Connected to Broker';
+      client.subscribe(cmdTopic);
+    });
+    client.on('error', (err) => { statusEl.innerText = 'Broker error: ' + err.message; });
+    client.on('offline', () => { statusEl.innerText = 'Offline - check internet'; });
+
+    client.on('message', (topic, message) => {
+      if (topic !== cmdTopic) return;
+      let cmd;
+      try { cmd = JSON.parse(message.toString()); } catch (e) { return; }
+      statusEl.innerText = 'UNITY CMD: ' + cmd.action;
+      if (cmd.action === 'EMERGENCY_STOP') {
+        document.body.classList.add('alert');
+        if (navigator.vibrate) navigator.vibrate([500, 200, 500]);
+      } else {
+        document.body.classList.remove('alert');
+      }
+    });
+
+    let streaming = false;
+    let lastSent = 0;
+
+    function onOrientation(e) {
+      if (e.beta === null) return;
+      // FIX 3: limit to about 10 messages per second instead of every sensor event
+      const now = Date.now();
+      if (now - lastSent < 100) return;
+      lastSent = now;
+      const data = {
+        pitch: Number(e.beta.toFixed(1)),
+        roll:  Number(e.gamma.toFixed(1)),
+        yaw:   Number((e.alpha || 0).toFixed(1))
+      };
+      document.getElementById('values').innerText =
+        'pitch ' + data.pitch + '  roll ' + data.roll + '  yaw ' + data.yaw;
+      if (client.connected) client.publish(teleTopic, JSON.stringify(data));
+    }
+
+    async function startTwin() {
+      if (streaming) return;   // FIX 4: avoid adding the listener twice on repeated taps
+      // FIX 5: iPhones (iOS 13+) need explicit permission for motion sensors
+      if (typeof DeviceOrientationEvent !== 'undefined' &&
+          typeof DeviceOrientationEvent.requestPermission === 'function') {
+        try {
+          const res = await DeviceOrientationEvent.requestPermission();
+          if (res !== 'granted') { statusEl.innerText = 'Motion permission denied'; return; }
+        } catch (e) { statusEl.innerText = 'Motion permission error'; return; }
+      }
+      window.addEventListener('deviceorientation', onOrientation);
+      streaming = true;
+      document.getElementById('startBtn').innerText = 'Streaming…';
+      statusEl.innerText = 'Streaming Live Telemetry...';
+    }
+  </script>
+</body>
+</html>
